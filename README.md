@@ -35,11 +35,24 @@ For example, in Claude Code:
 claude mcp add memory --env MEMORY_ROOT=$HOME/.agent-memory -- node /path/to/memory-mcp/src/main.ts stdio
 ```
 
-Over Streamable HTTP, at `/mcp` behind a bearer token of at least 32
-characters, with an unauthenticated `/healthz`:
+Over Streamable HTTP at `/mcp`, as an OAuth protected resource, with an
+unauthenticated `/healthz`. It accepts only access tokens (JWTs) that the
+configured issuer signed for its client and its one user, and points clients
+at that issuer through its protected resource metadata
+(`/.well-known/oauth-protected-resource/mcp`). The issuer must be reachable at
+startup.
+
+| Variable                 | Meaning                                                            |
+| ------------------------ | ------------------------------------------------------------------ |
+| `MEMORY_URL`             | This server's public MCP URL, e.g. `https://mem.example.com/mcp`   |
+| `MEMORY_OAUTH_ISSUER`    | The authorization server's issuer, exactly as it states it         |
+| `MEMORY_OAUTH_CLIENT_ID` | The OAuth client clients sign in through; tokens carry it in `aud` |
+| `MEMORY_OAUTH_SUBJECT`   | The `sub` of the only user whose tokens are accepted               |
+| `PORT`                   | Listening port, 8080 by default                                    |
 
 ```sh
-MEMORY_ROOT=~/.agent-memory MEMORY_MCP_TOKEN=$(openssl rand -hex 24) npm start   # PORT defaults to 8080
+MEMORY_ROOT=~/.agent-memory MEMORY_URL=... MEMORY_OAUTH_ISSUER=... \
+  MEMORY_OAUTH_CLIENT_ID=... MEMORY_OAUTH_SUBJECT=... npm start
 ```
 
 The image (`ghcr.io/yaito3014/memory-mcp:<version>`) runs HTTP mode. CI publishes
@@ -57,4 +70,5 @@ npm run format
 
 `src/store` reads the checkout and owns the path checks; `src/tools` defines
 the MCP tools against an interface of its own; `src/http` serves `/mcp` behind
-a bearer-token gate; `src/auth` verifies the token; `src/main.ts` wires them up.
+a bearer-token gate and serves the OAuth metadata; `src/auth` verifies the
+token; `src/main.ts` wires them up.

@@ -28,15 +28,34 @@ jobs:
         run: docker build -t memory-mcp .
       - name: Health check answers and /mcp wants a token
         run: |
+          # A stand-in issuer, since the server reads its metadata at startup.
+          # The server joins its network namespace so both see it on localhost.
+          issuer=http://localhost:9000/
+          docker run -d --name issuer -p 8080:8080 -e ISSUER="$issuer" \
+            --entrypoint node memory-mcp -e '
+              const i = process.env.ISSUER;
+              const body = JSON.stringify({ issuer: i, authorization_endpoint: i + "authorize",
+                token_endpoint: i + "token", jwks_uri: i + "jwks", response_types_supported: ["code"] });
+              import("node:http").then((http) => http.createServer((_, res) => {
+                res.setHeader("content-type", "application/json");
+                res.end(body);
+              }).listen(9000, "127.0.0.1"));'
+          until docker exec issuer node -e "fetch('${issuer}').then(() => {}, () => process.exit(1))"; do sleep 0.5; done
           mkdir -p memory
-          docker run -d --name memory-mcp -p 8080:8080 \
+          docker run -d --name memory-mcp --network container:issuer \
             -v "$PWD/memory:/memory:ro" -e MEMORY_ROOT=/memory \
-            -e MEMORY_MCP_TOKEN=ci-token-ci-token-ci-token-ci-token \
+            -e MEMORY_URL=http://localhost:8080/mcp \
+            -e MEMORY_OAUTH_ISSUER="$issuer" \
+            -e MEMORY_OAUTH_CLIENT_ID=ci -e MEMORY_OAUTH_SUBJECT=ci \
             memory-mcp
           for _ in $(seq 20); do
             if curl -sf http://localhost:8080/healthz; then
               status=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/mcp)
-              test "$status" = 401 && exit 0
+              metadata=$(curl -sf http://localhost:8080/.well-known/oauth-protected-resource/mcp)
+              echo "$metadata"
+              test "$status" = 401 &&
+                echo "$metadata" | grep -qF "\"authorization_servers\":[\"$issuer\"]" &&
+                exit 0
               echo "/mcp without a token answered $status"
               break
             fi
