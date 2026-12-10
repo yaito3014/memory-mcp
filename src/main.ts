@@ -1,7 +1,8 @@
 import { serve } from "@hono/node-server";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
-import { staticTokenVerifier } from "#auth";
+import { createRemoteJWKSet } from "jose";
+import { fetchIssuerMetadata, jwtVerifier } from "#auth";
 import { createApp } from "#http";
 import { openStore } from "#store";
 import { registerTools } from "#tools";
@@ -33,9 +34,24 @@ const newServer = (): McpServer => {
 if (mode === "stdio") {
   await newServer().connect(new StdioServerTransport());
 } else {
+  const issuer = required("MEMORY_OAUTH_ISSUER");
+  // Fetched once at startup, so a wrong issuer stops the server instead of
+  // failing every request.
+  const metadata = await fetchIssuerMetadata(issuer);
   const app = createApp({
     mcp: createMcpHandler(newServer),
-    verifier: staticTokenVerifier(required("MEMORY_MCP_TOKEN")),
+    verifier: jwtVerifier({
+      issuer,
+      audience: required("MEMORY_OAUTH_CLIENT_ID"),
+      subject: required("MEMORY_OAUTH_SUBJECT"),
+      keys: createRemoteJWKSet(new URL(metadata.jwks_uri)),
+    }),
+    auth: {
+      resourceServerUrl: new URL(required("MEMORY_URL")),
+      oauthMetadata: metadata,
+      scopesSupported: ["openid"],
+      resourceName: "Agent memory",
+    },
   });
   const port = Number(process.env.PORT ?? 8080);
   serve({ fetch: app.fetch, port }, () =>

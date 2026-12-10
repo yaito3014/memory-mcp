@@ -8,6 +8,7 @@ import {
   OAuthError,
   OAuthErrorCode,
   type AuthInfo,
+  type AuthMetadataOptions,
   type OAuthTokenVerifier,
 } from "@modelcontextprotocol/server";
 import { describe, expect, it } from "vitest";
@@ -23,6 +24,20 @@ const verifier: OAuthTokenVerifier = {
   },
 };
 
+const issuer = "https://id.example.com/application/o/mem/";
+const auth: AuthMetadataOptions = {
+  resourceServerUrl: new URL("https://memory.test/mcp"),
+  oauthMetadata: {
+    issuer,
+    authorization_endpoint: "https://id.example.com/application/o/authorize/",
+    token_endpoint: "https://id.example.com/application/o/token/",
+    response_types_supported: ["code"],
+    code_challenge_methods_supported: ["S256"],
+  },
+};
+const metadataUrl =
+  "https://memory.test/.well-known/oauth-protected-resource/mcp";
+
 function recordingHandler(): McpFetchHandler & { seen: AuthInfo[] } {
   const seen: AuthInfo[] = [];
   return {
@@ -36,7 +51,7 @@ function recordingHandler(): McpFetchHandler & { seen: AuthInfo[] } {
 
 describe("routes", () => {
   it("answers /healthz without a token", async () => {
-    const app = createApp({ mcp: recordingHandler(), verifier });
+    const app = createApp({ mcp: recordingHandler(), verifier, auth });
     const response = await app.request("/healthz");
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("ok");
@@ -44,16 +59,19 @@ describe("routes", () => {
 
   it("refuses /mcp without a token, with a Bearer challenge", async () => {
     const mcp = recordingHandler();
-    const app = createApp({ mcp, verifier });
+    const app = createApp({ mcp, verifier, auth });
     const response = await app.request("/mcp", { method: "POST" });
     expect(response.status).toBe(401);
-    expect(response.headers.get("WWW-Authenticate")).toMatch(/^Bearer/);
+    expect(response.headers.get("WWW-Authenticate")).toMatch(/^Bearer /);
+    expect(response.headers.get("WWW-Authenticate")).toContain(
+      `resource_metadata="${metadataUrl}"`,
+    );
     expect(mcp.seen).toEqual([]);
   });
 
   it("refuses /mcp with a wrong token", async () => {
     const mcp = recordingHandler();
-    const app = createApp({ mcp, verifier });
+    const app = createApp({ mcp, verifier, auth });
     const response = await app.request("/mcp", {
       method: "POST",
       headers: { Authorization: "Bearer bad" },
@@ -64,7 +82,7 @@ describe("routes", () => {
 
   it("passes an authorized /mcp request to the handler with its auth info", async () => {
     const mcp = recordingHandler();
-    const app = createApp({ mcp, verifier });
+    const app = createApp({ mcp, verifier, auth });
     const response = await app.request("/mcp", {
       method: "POST",
       headers: { Authorization: "Bearer good" },
@@ -73,10 +91,23 @@ describe("routes", () => {
     expect(mcp.seen.map((a) => a.clientId)).toEqual(["test"]);
   });
 
+  it("serves the protected resource metadata, naming Authentik", async () => {
+    const app = createApp({ mcp: recordingHandler(), verifier, auth });
+    const response = await app.request(metadataUrl);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      resource: "https://memory.test/mcp",
+      authorization_servers: [issuer],
+    });
+  });
+
   it("answers other paths with 404", async () => {
-    const app = createApp({ mcp: recordingHandler(), verifier });
+    const app = createApp({ mcp: recordingHandler(), verifier, auth });
     expect((await app.request("/")).status).toBe(404);
     expect((await app.request("/mcp/x")).status).toBe(404);
+    expect(
+      (await app.request("/.well-known/oauth-protected-resource/other")).status,
+    ).toBe(404);
   });
 });
 
@@ -94,7 +125,7 @@ describe("end to end", () => {
       registerTools(server, reader);
       return server;
     });
-    const app = createApp({ mcp, verifier });
+    const app = createApp({ mcp, verifier, auth });
     const transport = new StreamableHTTPClientTransport(
       new URL("http://memory.test/mcp"),
       {

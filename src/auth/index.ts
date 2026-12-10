@@ -1,39 +1,68 @@
-import { createHash, timingSafeEqual } from "node:crypto";
 import {
   OAuthError,
   OAuthErrorCode,
+  type OAuthMetadata,
   type OAuthTokenVerifier,
 } from "@modelcontextprotocol/server";
+import { errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 
-const MIN_SECRET_LENGTH = 32;
-// The bearer gate refuses tokens without an expiry; a fixed token gets a rolling one.
-const EXPIRES_IN_SECONDS = 3600;
+export type IssuerMetadata = OAuthMetadata & { jwks_uri: string };
 
-const digest = (value: string): Buffer =>
-  createHash("sha256").update(value).digest();
-
-/** Accepts exactly one pre-shared bearer token. */
-export function staticTokenVerifier(
-  secret: string,
-  now: () => number = () => Math.floor(Date.now() / 1000),
-): OAuthTokenVerifier {
-  if (secret.length < MIN_SECRET_LENGTH) {
-    throw new Error(
-      `The token must be at least ${MIN_SECRET_LENGTH} characters`,
-    );
+/** The issuer's OpenID configuration, checked to be about that issuer. */
+export async function fetchIssuerMetadata(
+  issuer: string,
+  fetchUrl: (url: string) => Promise<Response> = fetch,
+): Promise<IssuerMetadata> {
+  const url = new URL(".well-known/openid-configuration", issuer).href;
+  const response = await fetchUrl(url);
+  if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+  const metadata = (await response.json()) as Partial<IssuerMetadata>;
+  if (metadata.issuer !== issuer) {
+    throw new Error(`${url} names issuer ${String(metadata.issuer)}`);
   }
-  const expected = digest(secret);
+  if (typeof metadata.jwks_uri !== "string") {
+    throw new Error(`${url} has no jwks_uri`);
+  }
+  return metadata as IssuerMetadata;
+}
+
+export interface JwtVerifierOptions {
+  /** The authorization server's issuer, compared exactly with `iss`. */
+  issuer: string;
+  /** This server's OAuth client id, which Authentik puts in `aud`. */
+  audience: string;
+  /** The only user (`sub`) whose tokens are accepted. */
+  subject: string;
+  /** The issuer's signing keys, usually its JWKS. */
+  keys: JWTVerifyGetKey;
+}
+
+/** Accepts access tokens the issuer signed for this server and its owner. */
+export function jwtVerifier({
+  issuer,
+  audience,
+  subject,
+  keys,
+}: JwtVerifierOptions): OAuthTokenVerifier {
   return {
     async verifyAccessToken(token) {
-      // Comparing digests keeps the comparison constant-time regardless of length.
-      if (!timingSafeEqual(digest(token), expected)) {
-        throw new OAuthError(OAuthErrorCode.InvalidToken, "Invalid token");
-      }
+      const { payload } = await jwtVerify(token, keys, {
+        issuer,
+        audience,
+        subject,
+        requiredClaims: ["exp", "sub"],
+      }).catch((e: unknown) => {
+        // A JWKS fetch failure is the server's problem, not the token's.
+        if (e instanceof errors.JOSEError && !(e instanceof errors.JWKSTimeout))
+          throw new OAuthError(OAuthErrorCode.InvalidToken, "Invalid token");
+        throw e;
+      });
+      const scope = typeof payload.scope === "string" ? payload.scope : "";
       return {
         token,
-        clientId: "static-token",
-        scopes: [],
-        expiresAt: now() + EXPIRES_IN_SECONDS,
+        clientId: typeof payload.azp === "string" ? payload.azp : audience,
+        scopes: scope.split(" ").filter(Boolean),
+        expiresAt: payload.exp as number,
       };
     },
   };
