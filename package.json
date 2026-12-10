@@ -9,19 +9,24 @@
     "node": ">=26"
   },
   "imports": {
+    "#auth": "./src/auth/index.ts",
+    "#http": "./src/http/index.ts",
     "#store": "./src/store/index.ts",
     "#tools": "./src/tools/index.ts"
   },
   "scripts": {
-    "start": "node src/main.ts",
+    "start": "node src/main.ts http",
     "test": "vitest run",
     "typecheck": "tsc",
     "lint": "eslint . && depcruise src",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "start:stdio": "node src/main.ts stdio"
   },
   "dependencies": {
+    "@hono/node-server": "^2.1.11",
     "@modelcontextprotocol/server": "^2.5.0",
+    "hono": "^4.13.23",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
