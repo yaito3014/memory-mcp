@@ -75,8 +75,14 @@ describe("jwtVerifier", () => {
     ["another issuer", { iss: "https://id.example.com/application/o/lore/" }],
     ["another audience", { aud: "lore-client-id" }],
     ["another user", { sub: "someone-else" }],
+    ["another client's session", { azp: "lore-client-id" }],
   ])("refuses a token from %s", async (_, claims) => {
     expectInvalidToken(await refusal(await sign(claims)));
+  });
+
+  it("refuses the owner's ID token, which only access tokens' azp and scope tell apart", async () => {
+    const idToken = await sign({ azp: undefined, scope: undefined });
+    expectInvalidToken(await refusal(idToken));
   });
 
   it("refuses an expired token", async () => {

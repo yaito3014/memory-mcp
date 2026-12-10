@@ -57,10 +57,18 @@ export function jwtVerifier({
           throw new OAuthError(OAuthErrorCode.InvalidToken, "Invalid token");
         throw e;
       });
-      const scope = typeof payload.scope === "string" ? payload.scope : "";
+      // Authentik's ID tokens share the key, iss, aud, sub and exp of its access
+      // tokens; only access tokens carry azp and scope.
+      const { azp, scope } = payload;
+      if (azp !== audience || typeof scope !== "string") {
+        throw new OAuthError(
+          OAuthErrorCode.InvalidToken,
+          "Not an access token",
+        );
+      }
       return {
         token,
-        clientId: typeof payload.azp === "string" ? payload.azp : audience,
+        clientId: azp,
         scopes: scope.split(" ").filter(Boolean),
         expiresAt: payload.exp as number,
       };
