@@ -1,7 +1,12 @@
 import { chmod, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { memoryRepo, tempDir, type TempDir } from "../testing/repo.ts";
+import {
+  memoryFile,
+  memoryRepo,
+  tempDir,
+  type TempDir,
+} from "../testing/repo.ts";
 import { openStore, StoreError, type Store } from "./index.ts";
 
 let repo: TempDir;
@@ -171,6 +176,21 @@ describe("list", () => {
     });
   });
 
+  it("reads frontmatter written with CRLF line endings", async () => {
+    await repo.write(
+      "topics/crlf.md",
+      memoryFile("crlf-name", "Saved on Windows", "- [stated] x", [
+        "alt",
+      ]).replaceAll("\n", "\r\n"),
+    );
+    expect(await store.list()).toContainEqual({
+      path: "topics/crlf.md",
+      name: "crlf-name",
+      description: "Saved on Windows",
+      aliases: ["alt"],
+    });
+  });
+
   it("lists nothing under a missing directory", async () => {
     await rm(join(repo.path, "topics"), { recursive: true });
     const paths = (await store.list()).map((f) => f.path);
@@ -197,6 +217,20 @@ describe("search", () => {
     const { matches } = await store.search("ロア");
     expect(matches).toEqual([
       { path: "areas/lore.md", line: 5, text: "aliases: [ロア]" },
+    ]);
+  });
+
+  it("returns CRLF lines without the carriage return", async () => {
+    await repo.write(
+      "topics/crlf.md",
+      memoryFile("crlf", "Saved on Windows", "- [stated] carriage").replaceAll(
+        "\n",
+        "\r\n",
+      ),
+    );
+    const { matches } = await store.search("carriage");
+    expect(matches).toEqual([
+      { path: "topics/crlf.md", line: 7, text: "- [stated] carriage" },
     ]);
   });
 

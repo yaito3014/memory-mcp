@@ -79,7 +79,7 @@ export function openStore(root: string): Store {
       }
       const matches: SearchMatch[] = [];
       for (const { path, text } of await files()) {
-        for (const [index, line] of text.split("\n").entries()) {
+        for (const [index, line] of text.split(/\r?\n/).entries()) {
           if (!line.toLowerCase().includes(needle)) continue;
           if (matches.length === limit) return { matches, truncated: true };
           matches.push({ path, line: index + 1, text: line });

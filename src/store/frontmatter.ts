@@ -6,7 +6,8 @@ export interface Frontmatter {
   aliases: string[];
 }
 
-function fields(text: string): Record<string, unknown> {
+function fields(raw: string): Record<string, unknown> {
+  const text = raw.replaceAll("\r\n", "\n");
   if (!text.startsWith("---\n")) return {};
   const end = text.indexOf("\n---", 3);
   if (end === -1) return {};
