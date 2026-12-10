@@ -19,6 +19,7 @@ All tools are read-only and reach only the memory files: `profile.md`,
 ## Run
 
 Node 26 runs the TypeScript sources directly. `MEMORY_ROOT` names the checkout.
+Linux only: the containment check reads `/proc/self/fd`.
 
 ```sh
 npm ci

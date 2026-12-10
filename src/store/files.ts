@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { lstat, open, readdir, readlink, realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { StoreError } from "./error.ts";
 
@@ -31,8 +31,13 @@ function unavailable(path: string): StoreError {
 /**
  * Reads `path` (repository-relative, already shaped like a memory file or AGENTS.md) as a
  * regular file reached through real directories only: no component may be a symlink.
+ * Requires Linux's /proc. `openFile` lets tests act at the moment of the open.
  */
-export async function readFile(root: string, path: string): Promise<string> {
+export async function readFile(
+  root: string,
+  path: string,
+  openFile: typeof open = open,
+): Promise<string> {
   const refused = new StoreError("not_allowed", `Not a memory file: ${path}`);
   const parts = path.split("/");
   let current = root;
@@ -49,7 +54,7 @@ export async function readFile(root: string, path: string): Promise<string> {
   const file = join(root, ...parts);
 
   // O_NOFOLLOW refuses a symlink in the last component even if it appeared after the checks above.
-  const handle = await open(
+  const handle = await openFile(
     file,
     constants.O_RDONLY | constants.O_NOFOLLOW,
   ).catch((e: unknown) => {
@@ -61,11 +66,13 @@ export async function readFile(root: string, path: string): Promise<string> {
   });
   try {
     if (!(await handle.stat()).isFile()) throw refused;
-    const [real, realRoot] = await Promise.all([
-      realpath(file),
+    // Checked on the open descriptor, not the path name: a directory swapped for a
+    // symlink between the checks above and the open may be swapped back by now.
+    const [opened, realRoot] = await Promise.all([
+      readlink(`/proc/self/fd/${handle.fd}`),
       realpath(root),
     ]);
-    if (!real.startsWith(realRoot + sep)) throw refused;
+    if (!opened.startsWith(realRoot + sep)) throw refused;
     return await handle.readFile({ encoding: "utf8" });
   } catch (e) {
     throw e instanceof StoreError ? e : unavailable(path);
