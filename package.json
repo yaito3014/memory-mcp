@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "MCP server exposing the agent-memory repository to chat apps",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=26"
