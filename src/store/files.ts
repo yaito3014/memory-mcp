@@ -39,8 +39,13 @@ export async function readFile(
   openFile: typeof open = open,
 ): Promise<string> {
   const refused = new StoreError("not_allowed", `Not a memory file: ${path}`);
+  // Resolved once, so a root symlink repointed mid-read (git-sync publishing an
+  // update) cannot make the checks below compare two different checkouts.
+  const base = await realpath(root).catch(() => {
+    throw unavailable(path);
+  });
   const parts = path.split("/");
-  let current = root;
+  let current = base;
   for (const directory of parts.slice(0, -1)) {
     current = join(current, directory);
     const stat = await lstat(current).catch((e: unknown) => {
@@ -51,7 +56,7 @@ export async function readFile(
       throw new StoreError("not_found", `No such memory file: ${path}`);
     if (stat.isSymbolicLink() || !stat.isDirectory()) throw refused;
   }
-  const file = join(root, ...parts);
+  const file = join(base, ...parts);
 
   // O_NOFOLLOW refuses a symlink in the last component even if it appeared after the checks above.
   const handle = await openFile(
@@ -68,11 +73,8 @@ export async function readFile(
     if (!(await handle.stat()).isFile()) throw refused;
     // Checked on the open descriptor, not the path name: a directory swapped for a
     // symlink between the checks above and the open may be swapped back by now.
-    const [opened, realRoot] = await Promise.all([
-      readlink(`/proc/self/fd/${handle.fd}`),
-      realpath(root),
-    ]);
-    if (!opened.startsWith(realRoot + sep)) throw refused;
+    const opened = await readlink(`/proc/self/fd/${handle.fd}`);
+    if (!opened.startsWith(base + sep)) throw refused;
     return await handle.readFile({ encoding: "utf8" });
   } catch (e) {
     throw e instanceof StoreError ? e : unavailable(path);

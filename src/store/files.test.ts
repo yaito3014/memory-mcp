@@ -39,3 +39,28 @@ it("refuses a file opened while a directory was briefly swapped for a symlink", 
   expect(error).toBeInstanceOf(StoreError);
   expect((error as StoreError).kind).toBe("not_allowed");
 });
+
+it("reads consistently when the root is a symlink switched after the open", async () => {
+  // git-sync publishes each update by repointing a symlink to a new worktree.
+  const links = await tempDir();
+  try {
+    const root = join(links.path, "checkout");
+    await links.link("checkout", repo.path);
+    const next = await memoryRepo();
+    try {
+      const switchingOpen: typeof open = async (...args) => {
+        const handle = await open(...args);
+        await rename(join(links.path, "checkout"), join(links.path, "old"));
+        await links.link("checkout", next.path);
+        return handle;
+      };
+      expect(await readFile(root, "areas/lore.md", switchingOpen)).toContain(
+        "Runs Lore on kaguya",
+      );
+    } finally {
+      await next.remove();
+    }
+  } finally {
+    await links.remove();
+  }
+});
