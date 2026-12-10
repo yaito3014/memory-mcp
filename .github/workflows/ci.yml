@@ -19,3 +19,28 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the release image
+        run: docker build -t memory-mcp .
+      - name: Health check answers and /mcp wants a token
+        run: |
+          mkdir -p memory
+          docker run -d --name memory-mcp -p 8080:8080 \
+            -v "$PWD/memory:/memory:ro" -e MEMORY_ROOT=/memory \
+            -e MEMORY_MCP_TOKEN=ci-token-ci-token-ci-token-ci-token \
+            memory-mcp
+          for _ in $(seq 20); do
+            if curl -sf http://localhost:8080/healthz; then
+              status=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/mcp)
+              test "$status" = 401 && exit 0
+              echo "/mcp without a token answered $status"
+              break
+            fi
+            sleep 1
+          done
+          docker logs memory-mcp
+          exit 1
