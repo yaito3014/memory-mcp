@@ -1,7 +1,12 @@
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { registerTools, type MemoryReader } from "./index.ts";
+import {
+  registerTools,
+  type MemoryProposer,
+  type MemoryReader,
+  type Proposal,
+} from "./index.ts";
 
 class Refusal extends Error {}
 
@@ -34,13 +39,18 @@ const reader: MemoryReader = {
 
 let client: Client;
 
-beforeEach(async () => {
+async function connect(proposer?: MemoryProposer): Promise<Client> {
   const server = new McpServer({ name: "memory-mcp", version: "0.0.0" });
-  registerTools(server, reader);
+  registerTools(server, reader, proposer);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
-  client = new Client({ name: "test", version: "0.0.0" });
-  await client.connect(clientSide);
+  const connected = new Client({ name: "test", version: "0.0.0" });
+  await connected.connect(clientSide);
+  return connected;
+}
+
+beforeEach(async () => {
+  client = await connect();
 });
 
 afterEach(async () => {
@@ -126,5 +136,181 @@ describe("calls", () => {
       arguments: { query: "x" },
     });
     expect(text(result)).toContain("(limit 50)");
+  });
+});
+
+describe("propose_facts", () => {
+  let proposals: Proposal[];
+  let failure: Error | undefined;
+
+  beforeEach(async () => {
+    await client.close();
+    proposals = [];
+    failure = undefined;
+    client = await connect({
+      async propose(proposal) {
+        if (failure) throw failure;
+        proposals.push(proposal);
+        return "proposals/chatgpt-20261211T120000Z-abcdef.md";
+      },
+    });
+  });
+
+  function propose(args: Record<string, unknown>) {
+    return client.callTool({ name: "propose_facts", arguments: args });
+  }
+
+  it("is offered as a non-destructive write only when proposals are configured", async () => {
+    const { tools } = await client.listTools();
+    const tool = tools.find((t) => t.name === "propose_facts");
+    expect(tool?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+    });
+    expect(tool?.description).toContain("[stated]");
+
+    const plain = await connect();
+    const names = (await plain.listTools()).tools.map((t) => t.name);
+    await plain.close();
+    expect(names).not.toContain("propose_facts");
+  });
+
+  it("proposes facts for an existing file under its current frontmatter", async () => {
+    const result = await propose({
+      source: "chatgpt",
+      files: [{ path: "areas/lore.md", facts: ["Moved Lore to kaguya"] }],
+    });
+    expect(result.isError).toBeFalsy();
+    expect(text(result)).toContain(
+      "proposals/chatgpt-20261211T120000Z-abcdef.md",
+    );
+    expect(proposals).toEqual([
+      {
+        source: "chatgpt",
+        files: [
+          {
+            path: "areas/lore.md",
+            name: "lore",
+            description: "Lore server",
+            aliases: ["ロア"],
+            facts: ["Moved Lore to kaguya"],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("proposes a new file with the given description and aliases", async () => {
+    await propose({
+      source: "claude-ai",
+      files: [
+        {
+          path: "topics/tea.md",
+          description: "Tea preferences",
+          aliases: ["お茶"],
+          facts: ["Drinks sencha"],
+        },
+      ],
+    });
+    expect(proposals[0]?.files).toEqual([
+      {
+        path: "topics/tea.md",
+        name: "tea",
+        description: "Tea preferences",
+        aliases: ["お茶"],
+        facts: ["Drinks sencha"],
+      },
+    ]);
+  });
+
+  it("drops a [stated] marker the caller already wrote", async () => {
+    await propose({
+      source: "chatgpt",
+      files: [
+        {
+          path: "areas/lore.md",
+          facts: ["- [stated] One", "[stated] Two", "  Three  "],
+        },
+      ],
+    });
+    expect(proposals[0]?.files[0]?.facts).toEqual(["One", "Two", "Three"]);
+  });
+
+  it("takes empty new-file fields and a trailing newline on an existing file", async () => {
+    const result = await propose({
+      source: "chatgpt",
+      files: [
+        {
+          path: "areas/lore.md",
+          description: "",
+          aliases: [],
+          facts: ["One\n"],
+        },
+      ],
+    });
+    expect(result.isError).toBeFalsy();
+    expect(proposals[0]?.files[0]).toMatchObject({
+      description: "Lore server",
+      facts: ["One"],
+    });
+  });
+
+  it.each([
+    [
+      "a path outside the memory files",
+      { path: "../secret.md", facts: ["x"] },
+      "Not a memory file: ../secret.md",
+    ],
+    [
+      "a slug that is not lowercase-hyphenated",
+      { path: "areas/Lore Server.md", description: "d", facts: ["x"] },
+      "Not a memory file: areas/Lore Server.md",
+    ],
+    [
+      "a new file without a description",
+      { path: "topics/tea.md", facts: ["x"] },
+      "topics/tea.md is a new file; give it a description",
+    ],
+    [
+      "a description for an existing file",
+      { path: "areas/lore.md", description: "d", facts: ["x"] },
+      "areas/lore.md exists; description and aliases apply only to new files",
+    ],
+    [
+      "a fact spanning lines",
+      { path: "areas/lore.md", facts: ["one\ntwo"] },
+      "Each fact must be one line",
+    ],
+  ])("refuses %s", async (_, file, message) => {
+    const result = await propose({ source: "chatgpt", files: [file] });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain(message);
+    expect(proposals).toEqual([]);
+  });
+
+  it("refuses the same path twice", async () => {
+    const file = { path: "areas/lore.md", facts: ["x"] };
+    const result = await propose({ source: "chatgpt", files: [file, file] });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain("areas/lore.md is listed twice");
+  });
+
+  it("refuses a source that is not a lowercase name", async () => {
+    const result = await propose({
+      source: "Chat GPT",
+      files: [{ path: "areas/lore.md", facts: ["x"] }],
+    });
+    expect(result.isError).toBe(true);
+    expect(proposals).toEqual([]);
+  });
+
+  it("reports a failed save as a tool error", async () => {
+    failure = new Error("The proposal could not be saved");
+    const result = await propose({
+      source: "chatgpt",
+      files: [{ path: "areas/lore.md", facts: ["x"] }],
+    });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toBe("The proposal could not be saved");
   });
 });

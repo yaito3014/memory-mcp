@@ -17,6 +17,25 @@ export interface MemoryReader {
   }>;
 }
 
+/** A file's worth of proposed facts, frontmatter complete. */
+export interface ProposedFile {
+  path: string;
+  name: string;
+  description: string;
+  aliases: string[];
+  facts: string[];
+}
+
+export interface Proposal {
+  source: string;
+  files: ProposedFile[];
+}
+
+/** Stores a proposal for the user to review; resolves to where it was stored. */
+export interface MemoryProposer {
+  propose(proposal: Proposal): Promise<string>;
+}
+
 const readOnly = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -33,7 +52,74 @@ async function answer(produce: () => Promise<string>): Promise<CallToolResult> {
   }
 }
 
-export function registerTools(server: McpServer, memory: MemoryReader): void {
+// New files get slugs of lowercase letters, digits and hyphens, like the existing ones.
+const PROPOSABLE =
+  /^(?:profile\.md|preferences\.md|(?:areas|topics)\/[a-z0-9]+(?:-[a-z0-9]+)*\.md)$/;
+const STATED = /^(?:-\s*)?\[stated\]\s*/;
+
+const proposedFile = z.object({
+  path: z
+    .string()
+    .describe("e.g. areas/lore.md; take existing paths from list_files"),
+  facts: z
+    .array(z.string().max(500))
+    .min(1)
+    .max(20)
+    .describe("One fact per entry, one line each"),
+  description: z
+    .string()
+    .max(200)
+    .optional()
+    .describe("New files only: the one-line summary shown in the index"),
+  aliases: z
+    .array(z.string().max(50))
+    .max(10)
+    .optional()
+    .describe("New files only: other names the topic goes by"),
+});
+
+function completeFiles(
+  files: z.infer<typeof proposedFile>[],
+  existing: Awaited<ReturnType<MemoryReader["list"]>>,
+): ProposedFile[] {
+  const seen = new Set<string>();
+  return files.map(({ path, facts, description, aliases }) => {
+    if (!PROPOSABLE.test(path)) throw new Error(`Not a memory file: ${path}`);
+    if (seen.has(path)) throw new Error(`${path} is listed twice`);
+    seen.add(path);
+    const cleaned = facts.map((fact) => {
+      const text = fact.trim().replace(STATED, "").trim();
+      if (/[\r\n]/.test(text)) throw new Error("Each fact must be one line");
+      if (text === "") throw new Error("A fact is empty");
+      return text;
+    });
+    const current = existing.find((file) => file.path === path);
+    if (current) {
+      if (description?.trim() || aliases?.length) {
+        throw new Error(
+          `${path} exists; description and aliases apply only to new files`,
+        );
+      }
+      return { ...current, facts: cleaned };
+    }
+    if (!description?.trim() || /[\r\n]/.test(description)) {
+      throw new Error(`${path} is a new file; give it a description`);
+    }
+    return {
+      path,
+      name: (path.split("/").at(-1) ?? path).replace(/\.md$/, ""),
+      description: description.trim(),
+      aliases: (aliases ?? []).map((alias) => alias.trim()).filter(Boolean),
+      facts: cleaned,
+    };
+  });
+}
+
+export function registerTools(
+  server: McpServer,
+  memory: MemoryReader,
+  proposer?: MemoryProposer,
+): void {
   server.registerTool(
     "get_index",
     {
@@ -97,6 +183,49 @@ export function registerTools(server: McpServer, memory: MemoryReader): void {
         const lines = matches.map((m) => `${m.path}:${m.line}: ${m.text}`);
         if (truncated) lines.push("(more matches; narrow the query)");
         return lines.join("\n");
+      }),
+  );
+
+  if (!proposer) return;
+  server.registerTool(
+    "propose_facts",
+    {
+      title: "Propose facts",
+      description:
+        "Proposes additions to the user's memory. Nothing changes until the user reviews and " +
+        "merges the proposal. Follow AGENTS.md's writing rules (get_index): propose only facts " +
+        "the user stated themselves, which are recorded as [stated]; no guesses, researched " +
+        "information or your own suggestions, and never credentials, ID or account numbers. " +
+        "Use the existing file whose topic or aliases match (list_files) before proposing a new " +
+        "areas/<slug>.md or topics/<slug>.md, which needs a description. To correct a fact, " +
+        'state the new one, e.g. "Chose X (previously Y)".',
+      inputSchema: z.object({
+        source: z
+          .string()
+          .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+          .max(32)
+          .describe("Your name in lowercase, e.g. chatgpt or claude-ai"),
+        files: z.array(proposedFile).min(1).max(10),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    ({ source, files }) =>
+      answer(async () => {
+        const proposal = {
+          source,
+          files: completeFiles(files, await memory.list()),
+        };
+        const stored = await proposer.propose(proposal);
+        const count = proposal.files.reduce((n, f) => n + f.facts.length, 0);
+        return (
+          `Proposed ${count} fact(s) as ${stored}. ` +
+          "They reach the memory once the user reviews and merges them."
+        );
       }),
   );
 }

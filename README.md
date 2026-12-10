@@ -5,9 +5,9 @@ An MCP server that exposes the user's agent memory, a checkout of
 
 ## Tools
 
-All tools are read-only and reach only the memory files: `profile.md`,
-`preferences.md`, `areas/*.md` and `topics/*.md` (plus `AGENTS.md` for
-`get_index`). Paths through `..`, absolute paths and symlinks are refused.
+The read tools reach only the memory files: `profile.md`, `preferences.md`,
+`areas/*.md` and `topics/*.md` (plus `AGENTS.md` for `get_index`). Paths
+through `..`, absolute paths and symlinks are refused.
 
 | Tool         | Returns                                                        |
 | ------------ | -------------------------------------------------------------- |
@@ -15,6 +15,15 @@ All tools are read-only and reach only the memory files: `profile.md`,
 | `list_files` | Each memory file's path, name, description and aliases as JSON |
 | `read_file`  | One memory file, frontmatter included                          |
 | `search`     | Lines containing a case-insensitive substring, as `path:line`  |
+
+`propose_facts` (HTTP mode, when a GitHub App is configured) takes facts the
+user stated, per memory file, and commits them as one new file
+`proposals/<source>-<UTC time>-<random>.md` to the default branch of a separate
+proposals repository. The App is installed on that repository only, so chat
+apps cannot change the memory itself. The file uses agent-memory's export
+format (`=== <path> ===` blocks with frontmatter and `- [stated]` lines), which
+its `prompts/proposals.md` merges after review. A proposal for a new file must
+give a description.
 
 ## Run
 
@@ -55,6 +64,16 @@ MEMORY_ROOT=~/.agent-memory MEMORY_URL=... MEMORY_OAUTH_ISSUER=... \
   MEMORY_OAUTH_CLIENT_ID=... MEMORY_OAUTH_SUBJECT=... npm start
 ```
 
+To turn on `propose_facts`, set all of these; leave all unset to keep it off.
+The App needs Contents read and write, installed on the proposals repository
+and nothing else.
+
+| Variable                      | Meaning                                    |
+| ----------------------------- | ------------------------------------------ |
+| `MEMORY_GITHUB_APP_CLIENT_ID` | The GitHub App's client ID                 |
+| `MEMORY_GITHUB_APP_KEY_FILE`  | A file holding the App's private key (PEM) |
+| `MEMORY_GITHUB_REPOSITORY`    | The proposals repository as `owner/name`   |
+
 The image (`ghcr.io/yaito3014/memory-mcp:<version>`) runs HTTP mode. CI publishes
 it on push to `main` when `package.json`'s version is new; bump the version to
 release.
@@ -71,4 +90,5 @@ npm run format
 `src/store` reads the checkout and owns the path checks; `src/tools` defines
 the MCP tools against an interface of its own; `src/http` serves `/mcp` behind
 a bearer-token gate and serves the OAuth metadata; `src/auth` verifies the
-token; `src/main.ts` wires them up.
+token; `src/proposals` commits proposals to GitHub as the App; `src/main.ts`
+wires them up.
